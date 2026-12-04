@@ -2787,10 +2787,9 @@ class AsyncGEPAEngine(Generic[DataInst, Trajectory, RolloutOutput]):  # noqa: UP
                             merge_score=merge_proposal_score,
                             best_score=self._state.best_score,
                         )
-                elif merge_result is None:
+                elif merge_result is None and self._merges_due > 0:
                     # Merge not possible, decrement counter
-                    if self._merges_due > 0:
-                        self._merges_due -= 1
+                    self._merges_due -= 1
 
             # Record iteration with actual evolved component name (T033)
             # For single-component evolution, use the first (and only) component.

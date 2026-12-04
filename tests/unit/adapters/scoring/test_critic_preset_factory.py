@@ -22,6 +22,7 @@ class TestCreateCriticPresets:
         assert isinstance(agent, LlmAgent)
         assert agent.name == "structured_output_critic"
         assert agent.output_schema == CriticOutput
+        assert isinstance(agent.instruction, str)
         assert "dimension_scores" in agent.instruction.lower()
         assert "actionable_guidance" in agent.instruction.lower()
 
@@ -31,6 +32,7 @@ class TestCreateCriticPresets:
         assert isinstance(agent, LlmAgent)
         assert agent.name == "accuracy_critic"
         assert agent.output_schema == CriticOutput
+        assert isinstance(agent.instruction, str)
         assert "factual" in agent.instruction.lower()
 
     def test_create_critic_relevance_returns_llm_agent(self) -> None:
@@ -39,6 +41,7 @@ class TestCreateCriticPresets:
         assert isinstance(agent, LlmAgent)
         assert agent.name == "relevance_critic"
         assert agent.output_schema == CriticOutput
+        assert isinstance(agent.instruction, str)
         assert "relevant" in agent.instruction.lower()
 
 

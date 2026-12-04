@@ -79,6 +79,7 @@ class ModifiedSchema(BaseModel):
 """
         original_schema = handler.apply(agent, new_schema_text)
         assert agent.output_schema is not None
+        assert isinstance(agent.output_schema, type)
         assert agent.output_schema.__name__ == "ModifiedSchema"
         assert original_schema is OriginalSchema
 
@@ -116,6 +117,7 @@ class NewSchema(BaseModel):
         # Verify both changed
         assert agent.instruction == "New instruction"
         assert agent.output_schema is not None
+        assert isinstance(agent.output_schema, type)
         assert agent.output_schema.__name__ == "NewSchema"
 
         # Restore in reverse order
@@ -403,6 +405,7 @@ class NewSchema(BaseModel):
         # Verify all changed
         assert agent.instruction == "New instruction"
         assert agent.output_schema is not None
+        assert isinstance(agent.output_schema, type)
         assert agent.output_schema.__name__ == "NewSchema"
         assert agent.generate_content_config is not None
         assert agent.generate_content_config.temperature == 0.3
