@@ -62,8 +62,6 @@ constraint-dependencies = [
     "authlib>=1.9.1",
     # Multiple GHSA advisories against filelock 3.x, fixed in 4.2.1.
     "filelock>=4.2.1",
-    # GHSA-mf5v-w3w3-f6cg and GHSA-xcq7-p3pf-p88h in OpenTelemetry API.
-    "opentelemetry-api>=1.45.2",
 ]
 
 [[tool.uv.index]]
