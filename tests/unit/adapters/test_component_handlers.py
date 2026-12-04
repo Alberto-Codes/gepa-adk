@@ -431,6 +431,7 @@ class NewSchema(BaseModel):
 """
         handler.apply(agent_with_schema, new_schema_text)
         assert agent_with_schema.output_schema is not None
+        assert isinstance(agent_with_schema.output_schema, type)
         assert agent_with_schema.output_schema.__name__ == "NewSchema"
 
     def test_apply_returns_original_schema(
@@ -544,6 +545,7 @@ class TestGenerateContentConfigHandler:
     ) -> None:
         """apply() should update agent's generate_content_config."""
         handler.apply(agent_with_config, "temperature: 0.5")
+        assert agent_with_config.generate_content_config is not None
         assert agent_with_config.generate_content_config.temperature == 0.5
 
     def test_apply_returns_original(
@@ -558,18 +560,22 @@ class TestGenerateContentConfigHandler:
         self, handler: ComponentHandler, agent_with_config: LlmAgent
     ) -> None:
         """apply() should keep original config on validation failure."""
+        assert agent_with_config.generate_content_config is not None
         original_temp = agent_with_config.generate_content_config.temperature
         # Out of range - should be rejected
         handler.apply(agent_with_config, "temperature: 999")
+        assert agent_with_config.generate_content_config is not None
         assert agent_with_config.generate_content_config.temperature == original_temp
 
     def test_apply_malformed_yaml_keeps_original(
         self, handler: ComponentHandler, agent_with_config: LlmAgent
     ) -> None:
         """apply() should keep original config on malformed YAML."""
+        assert agent_with_config.generate_content_config is not None
         original_temp = agent_with_config.generate_content_config.temperature
         # Invalid YAML - should be rejected
         handler.apply(agent_with_config, "{{{{invalid yaml")
+        assert agent_with_config.generate_content_config is not None
         assert agent_with_config.generate_content_config.temperature == original_temp
 
     def test_restore_reverts_config(
@@ -577,9 +583,11 @@ class TestGenerateContentConfigHandler:
     ) -> None:
         """restore() should revert agent's config to original."""
         original = handler.apply(agent_with_config, "temperature: 0.5")
+        assert agent_with_config.generate_content_config is not None
         assert agent_with_config.generate_content_config.temperature == 0.5
 
         handler.restore(agent_with_config, original)
+        assert agent_with_config.generate_content_config is not None
         assert agent_with_config.generate_content_config.temperature == 0.7
 
     def test_restore_handles_none(
@@ -595,6 +603,7 @@ class TestGenerateContentConfigHandler:
         """apply() with partial config should preserve existing values."""
         # Apply only temperature, top_p should be preserved
         handler.apply(agent_with_config, "temperature: 0.5")
+        assert agent_with_config.generate_content_config is not None
         assert agent_with_config.generate_content_config.temperature == 0.5
         assert agent_with_config.generate_content_config.top_p == 0.9
 

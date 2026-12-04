@@ -311,6 +311,7 @@ class NewSchema(BaseModel):
 
         # Verify agent was modified
         assert agent_with_schema.output_schema is not None
+        assert isinstance(agent_with_schema.output_schema, type)
         assert agent_with_schema.output_schema.__name__ == "NewSchema"
 
         # Restore original
