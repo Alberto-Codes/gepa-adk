@@ -289,7 +289,7 @@ show_missing = true
 dev = [
     # pytest 9.2.x currently fails test startup: anyio still imports deprecated
     # _pytest.python.CallSpec2, and this repository treats warnings as errors.
-    "pytest>=8.4.2,<9.2",
+    "pytest>=8.4.2,<9.3",
     "pytest-asyncio>=1.2.0",
     "ty>=0.0.1a20",
     "ruff>=0.13.0",
