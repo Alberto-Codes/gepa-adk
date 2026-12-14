@@ -60,8 +60,8 @@ build-backend = "uv_build"
 constraint-dependencies = [
     # Authlib below 1.9.1 carries known advisories, GHSA-6v38-4h7w-rj9h among them.
     "authlib>=1.9.1",
-    # Multiple GHSA advisories against filelock 3.x, fixed in 4.2.1.
-    "filelock>=4.2.1",
+    # Multiple GHSA advisories against filelock below 4.3.0.
+    "filelock>=4.3.0",
 ]
 
 [[tool.uv.index]]
