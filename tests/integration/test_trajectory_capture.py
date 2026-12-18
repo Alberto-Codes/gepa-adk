@@ -6,6 +6,7 @@ including redaction, truncation, and configuration behavior.
 
 import pytest
 from google.adk.agents import LlmAgent
+from google.genai import types
 
 from gepa_adk.adapters.evolution.adk_adapter import ADKAdapter
 from gepa_adk.adapters.execution.agent_executor import AgentExecutor
@@ -106,15 +107,18 @@ class TestTrajectoryCapture:
         )
 
         # Create mock event with sensitive data
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "auth"
-        mock_fc.args = {"username": "alice", "password": "secret"}
+        call = types.FunctionCall(
+            id="t1", name="auth", args={"username": "alice", "password": "secret"}
+        )
 
         mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
         mock_actions.state_delta = None
 
         mock_event = mocker.MagicMock()
+        mock_event.partial = False
+        mock_event.content = types.Content(
+            role="model", parts=[types.Part(function_call=call)]
+        )
         mock_event.actions = mock_actions
         mock_event.usage_metadata = None
 
@@ -144,15 +148,16 @@ class TestTrajectoryCapture:
         )
 
         # Create mock event with large data
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "process"
-        mock_fc.args = {"data": "x" * 200}
+        call = types.FunctionCall(id="t1", name="process", args={"data": "x" * 200})
 
         mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
         mock_actions.state_delta = None
 
         mock_event = mocker.MagicMock()
+        mock_event.partial = False
+        mock_event.content = types.Content(
+            role="model", parts=[types.Part(function_call=call)]
+        )
         mock_event.actions = mock_actions
         mock_event.usage_metadata = None
 

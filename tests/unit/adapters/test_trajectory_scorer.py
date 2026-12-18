@@ -26,6 +26,8 @@ from typing import Any
 
 import pytest
 from google.adk.agents import LlmAgent
+from google.adk.events import Event
+from google.genai import types
 from pytest_mock import MockerFixture
 
 from gepa_adk.adapters import ADKAdapter
@@ -135,24 +137,21 @@ class ThreeArgScorer:
         return 0.5, {}
 
 
-def _tool_event(mocker: MockerFixture, name: str) -> Any:
-    """Build a fake ADK event carrying one function call named ``name``.
+def _tool_event(name: str) -> Event:
+    """Build a real ADK event carrying one function call named ``name``.
 
     Args:
-        mocker: pytest-mock fixture.
         name: Function call name.
 
     Returns:
-        A mock event whose ``actions.function_calls`` holds one call.
+        An ADK Event whose content holds one function-call part.
     """
-    from types import SimpleNamespace
-
-    event = mocker.MagicMock()
-    event.is_final_response = lambda: False
-    event.actions = mocker.MagicMock(
-        function_calls=[SimpleNamespace(name=name, args={"q": "ünïcode"})]
+    call = types.FunctionCall(id="t1", name=name, args={"q": "ünïcode"})
+    return Event(
+        author="agent",
+        invocation_id="inv1",
+        content=types.Content(role="model", parts=[types.Part(function_call=call)]),
     )
-    return event
 
 
 def _adapter(
@@ -193,9 +192,7 @@ class TestAdapterPassesTrajectory:
     ) -> None:
         """A declaring scorer sees tool calls on the valset-style pass without traces."""
         scorer = TrajectoryScorer()
-        adapter = _adapter(
-            scorer, mocker, mock_proposer, [_tool_event(mocker, "ask_x")]
-        )
+        adapter = _adapter(scorer, mocker, mock_proposer, [_tool_event("ask_x")])
 
         batch = await adapter.evaluate(
             [{"input": "hi", "expected": "spam"}],
@@ -218,9 +215,7 @@ class TestAdapterPassesTrajectory:
     ) -> None:
         """With traces on, the scorer receives the same trajectory the batch carries."""
         scorer = TrajectoryScorer()
-        adapter = _adapter(
-            scorer, mocker, mock_proposer, [_tool_event(mocker, "ask_x")]
-        )
+        adapter = _adapter(scorer, mocker, mock_proposer, [_tool_event("ask_x")])
 
         batch = await adapter.evaluate(
             [{"input": "hi"}], {"instruction": "i"}, capture_traces=True
@@ -235,9 +230,7 @@ class TestAdapterPassesTrajectory:
     ) -> None:
         """A three-argument scorer is called positionally, without ``trajectory``."""
         scorer = ThreeArgScorer()
-        adapter = _adapter(
-            scorer, mocker, mock_proposer, [_tool_event(mocker, "ask_x")]
-        )
+        adapter = _adapter(scorer, mocker, mock_proposer, [_tool_event("ask_x")])
 
         batch = await adapter.evaluate(
             [{"input": "hi", "expected": "spam"}],
@@ -375,9 +368,7 @@ class TestRequireToolScorer:
         from gepa_adk import LabelAgreementScorer, RequireToolScorer
 
         scorer = RequireToolScorer(LabelAgreementScorer(field="label"), tool="ask_x")
-        adapter = _adapter(
-            scorer, mocker, mock_proposer, [_tool_event(mocker, "lookup")]
-        )
+        adapter = _adapter(scorer, mocker, mock_proposer, [_tool_event("lookup")])
 
         batch = await adapter.evaluate(
             [{"input": "hi", "expected": "spam"}],

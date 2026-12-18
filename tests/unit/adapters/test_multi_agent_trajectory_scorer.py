@@ -22,11 +22,12 @@ Notes:
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from google.adk.agents import LlmAgent
+from google.adk.events import Event
+from google.genai import types
 from pytest_mock import MockerFixture
 
 from gepa_adk.adapters import MultiAgentAdapter
@@ -134,23 +135,21 @@ class _ThreeArgScorer:
         return 0.25, {}
 
 
-def _tool_event(mocker: MockerFixture, name: str) -> Any:
-    """Build a fake ADK event carrying one function call.
+def _tool_event(name: str) -> Event:
+    """Build a real ADK event carrying one function call named ``name``.
 
     Args:
-        mocker: pytest-mock fixture.
         name: Function call name.
 
     Returns:
-        A mock event with ``actions.function_calls`` set.
+        An ADK Event whose content holds one function-call part.
     """
-    event = mocker.MagicMock()
-    event.is_final_response = lambda: False
-    event.author = None
-    event.actions = mocker.MagicMock(
-        function_calls=[SimpleNamespace(name=name, args={"q": "ünïcode"})]
+    call = types.FunctionCall(id="t1", name=name, args={"q": "ünïcode"})
+    return Event(
+        author="agent",
+        invocation_id="inv1",
+        content=types.Content(role="model", parts=[types.Part(function_call=call)]),
     )
-    return event
 
 
 def _adapter(
@@ -205,7 +204,7 @@ class TestMultiAgentAdapterPassesTrajectory:
     ) -> None:
         """Tool calls reach the scorer while the batch carries no trajectories."""
         scorer = _TrajectoryScorer()
-        events = [_tool_event(mocker, "ask_x"), _tool_event(mocker, "lookup")]
+        events = [_tool_event("ask_x"), _tool_event("lookup")]
         adapter = _adapter(scorer, mocker, mock_proposer, events)
 
         batch = await adapter.evaluate(
@@ -228,9 +227,7 @@ class TestMultiAgentAdapterPassesTrajectory:
     ) -> None:
         """With traces on, the scorer still gets a trajectory and the batch keeps its own."""
         scorer = _TrajectoryScorer()
-        adapter = _adapter(
-            scorer, mocker, mock_proposer, [_tool_event(mocker, "ask_x")]
-        )
+        adapter = _adapter(scorer, mocker, mock_proposer, [_tool_event("ask_x")])
 
         batch = await adapter.evaluate(
             [{"input": "hi"}], {"generator.instruction": "g"}, capture_traces=True
@@ -248,9 +245,7 @@ class TestMultiAgentAdapterPassesTrajectory:
         """A scorer without ``trajectory`` gets exactly three positional arguments."""
         scorer = mocker.MagicMock(spec=["score", "async_score"])
         scorer.async_score = mocker.AsyncMock(return_value=(0.5, {}))
-        adapter = _adapter(
-            scorer, mocker, mock_proposer, [_tool_event(mocker, "ask_x")]
-        )
+        adapter = _adapter(scorer, mocker, mock_proposer, [_tool_event("ask_x")])
 
         batch = await adapter.evaluate(
             [{"input": "hi", "expected": "e"}],
@@ -266,9 +261,7 @@ class TestMultiAgentAdapterPassesTrajectory:
     ) -> None:
         """A non-declaring scorer sees exactly (input, output, expected) and no keywords."""
         scorer = _ThreeArgScorer()
-        adapter = _adapter(
-            scorer, mocker, mock_proposer, [_tool_event(mocker, "ask_x")]
-        )
+        adapter = _adapter(scorer, mocker, mock_proposer, [_tool_event("ask_x")])
 
         batch = await adapter.evaluate(
             [{"input": "hi", "expected": "e"}],
