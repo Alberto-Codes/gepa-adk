@@ -21,6 +21,9 @@ Notes:
     the ``ComponentHandlerRegistry`` passed as ``registry`` (the default
     ``component_handlers`` registry when omitted). Complete per-example scorer
     dimensions are forwarded as objective scores for Pareto tracking.
+    Tool calls in a trajectory come from
+    [`extract_trajectory`][gepa_adk.utils.events.extract_trajectory], which
+    reads function-call parts of each event's content.
 
 Examples:
     ```python
@@ -60,7 +63,7 @@ from gepa_adk.adapters.evolution.evaluation_batch import build_evaluation_batch
 from gepa_adk.adapters.execution.trial_builder import TrialBuilder
 from gepa_adk.adapters.media.video_blob_service import VideoBlobService
 from gepa_adk.domain.exceptions import EvaluationError
-from gepa_adk.domain.trajectory import ADKTrajectory, TokenUsage, ToolCallRecord
+from gepa_adk.domain.trajectory import ADKTrajectory, TokenUsage
 from gepa_adk.domain.types import (
     COMPONENT_OUTPUT_SCHEMA,
     SchemaConstraints,
@@ -538,82 +541,6 @@ class ADKAdapter:
             "adapter.agent.restored",
             components=list(originals.keys()),
         )
-
-    def _extract_tool_calls(self, events: list[Any]) -> list[ToolCallRecord]:  # noqa: C901, PLR0912  # one branch per event part shape; reads linearly
-        """Extract tool call records from ADK Event stream.
-
-        Args:
-            events (list[Any]): ADK Event objects from the runner.
-
-        Returns:
-            List of ToolCallRecord instances in event order, each with the tool
-            name and arguments. ``result`` is always None and ``timestamp`` 0.0;
-            responses are not matched to calls.
-
-        Notes:
-            Reads ``Event.actions.function_calls`` when present; a single call
-            object is treated as a one-item list. A name that cannot be read
-            falls back to ``"unknown"`` and non-dict arguments become ``{}``.
-            Handles both real ADK Events and test mocks gracefully.
-        """
-        tool_calls: list[ToolCallRecord] = []
-
-        for event in events:
-            # Check if event has function_calls in actions
-            if hasattr(event, "actions") and hasattr(event.actions, "function_calls"):
-                function_calls = event.actions.function_calls
-                # function_calls could be None, a list, or a single object
-                if function_calls:
-                    # Ensure it's iterable
-                    if not hasattr(function_calls, "__iter__"):
-                        function_calls = [function_calls]
-
-                    try:
-                        for fc in function_calls:
-                            # Extract name - be defensive for mocks and real objects
-                            name = "unknown"
-
-                            # Try direct access first
-                            if hasattr(fc, "name"):
-                                try:
-                                    name_val = fc.name
-                                    # Real string value
-                                    if isinstance(name_val, str) and name_val != "name":
-                                        name = name_val
-                                    # Check if it's a Mock (has _mock_name attribute)
-                                    elif hasattr(name_val, "_mock_name"):
-                                        # Extract actual mock name, not the attribute name
-                                        mock_name = str(name_val._mock_name)
-                                        # Mock names often have format "mock.attribute.name"
-                                        if "." in mock_name:
-                                            name = mock_name.rsplit(".", maxsplit=1)[-1]
-                                        else:
-                                            name = mock_name
-                                except Exception as exc:
-                                    logger.debug(
-                                        "Failed to extract tool call name; using fallback.",
-                                        error=str(exc),
-                                        function_call_repr=repr(fc),
-                                    )
-
-                            # Extract arguments
-                            args = getattr(fc, "args", {})
-                            if not isinstance(args, dict):
-                                args = {}
-
-                            tool_calls.append(
-                                ToolCallRecord(
-                                    name=name,
-                                    arguments=args,
-                                    result=None,  # Will be populated if response found
-                                    timestamp=0.0,  # Not tracked in current impl
-                                )
-                            )
-                    except (TypeError, AttributeError):
-                        # function_calls not iterable or other issues, skip
-                        pass
-
-        return tool_calls
 
     def _extract_state_deltas(self, events: list[Any]) -> list[dict[str, Any]]:
         """Extract state change records from ADK Event stream.

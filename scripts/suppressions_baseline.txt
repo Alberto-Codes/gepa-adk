@@ -10,7 +10,7 @@ scripts/check_commit_msg.py	1
 scripts/ci_matrix.py	4
 src/gepa_adk/__init__.py	12
 src/gepa_adk/adapters/__init__.py	1
-src/gepa_adk/adapters/evolution/adk_adapter.py	6
+src/gepa_adk/adapters/evolution/adk_adapter.py	5
 src/gepa_adk/adapters/evolution/multi_agent.py	5
 src/gepa_adk/adapters/execution/agent_executor.py	2
 src/gepa_adk/adapters/execution/trial_builder.py	1
@@ -29,7 +29,6 @@ src/gepa_adk/engine/proposer.py	1
 src/gepa_adk/ports/adapter.py	1
 src/gepa_adk/ports/agent_executor.py	2
 src/gepa_adk/utils/__init__.py	1
-src/gepa_adk/utils/events.py	1
 src/gepa_adk/utils/schema_utils.py	1
 tests/conftest.py	4
 tests/contracts/test_adk_compatibility.py	16

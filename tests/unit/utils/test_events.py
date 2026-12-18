@@ -9,6 +9,8 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from google.adk.events import Event
+from google.genai import types
 from packaging.requirements import Requirement
 from packaging.version import Version
 
@@ -317,24 +319,143 @@ class TestExtractTrajectory:
             trajectory.final_output = "Modified"  # type: ignore[misc]
 
 
+def _call_event(
+    *calls: tuple[str | None, dict | None],
+    partial: bool | None = None,
+    text: str | None = None,
+) -> Event:
+    """Build a real ADK Event whose content parts carry function calls.
+
+    Args:
+        *calls: ``(name, args)`` pairs, one function-call part each, in order.
+        partial: Value for ``Event.partial``; ADK marks streamed chunks True.
+        text: Optional text part placed before the function-call parts.
+
+    Returns:
+        A ``google.adk.events.Event`` with model-role content.
+    """
+    parts: list[types.Part] = []
+    if text is not None:
+        parts.append(types.Part(text=text))
+    parts.extend(
+        types.Part(function_call=types.FunctionCall(id=f"t{i}", name=name, args=args))
+        for i, (name, args) in enumerate(calls)
+    )
+    return Event(
+        author="agent",
+        invocation_id="inv1",
+        partial=partial,
+        content=types.Content(role="model", parts=parts),
+    )
+
+
+class TestExtractToolCallsFromContentParts:
+    """Tool calls come from function-call parts of real ADK Events."""
+
+    def test_one_call_event_yields_one_record(self) -> None:
+        """A single function-call part yields exactly one record."""
+        trajectory = extract_trajectory([_call_event(("lookup", {"city": "Phoenix"}))])
+
+        assert len(trajectory.tool_calls) == 1
+        record = trajectory.tool_calls[0]
+        assert record.name == "lookup"
+        assert record.arguments == {"city": "Phoenix"}
+        assert record.result is None
+        assert record.timestamp == 0.0
+
+    def test_calls_across_events_keep_event_and_part_order(self) -> None:
+        """Two calls in one event plus one later give three, in order."""
+        events = [
+            _call_event(("search", {"q": "a"}), ("fetch", {"url": "b"})),
+            _call_event(("summarize", {"n": 3})),
+        ]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 3
+        assert [c.name for c in trajectory.tool_calls] == [
+            "search",
+            "fetch",
+            "summarize",
+        ]
+        assert [c.arguments for c in trajectory.tool_calls] == [
+            {"q": "a"},
+            {"url": "b"},
+            {"n": 3},
+        ]
+
+    def test_partial_event_is_skipped_in_favour_of_final(self) -> None:
+        """A streamed partial call repeated in the final event counts once."""
+        events = [
+            _call_event(("lookup", {"city": "Phoenix"}), partial=True),
+            _call_event(("lookup", {"city": "Phoenix"}), partial=False),
+        ]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].name == "lookup"
+        assert trajectory.tool_calls[0].arguments == {"city": "Phoenix"}
+
+    def test_text_only_event_yields_no_calls(self) -> None:
+        """An event with only a text part yields zero records."""
+        event = Event(
+            author="agent",
+            invocation_id="inv1",
+            content=types.Content(role="model", parts=[types.Part(text="hello")]),
+        )
+
+        trajectory = extract_trajectory([event])
+
+        assert len(trajectory.tool_calls) == 0
+
+    def test_include_tool_calls_false_yields_no_calls(self) -> None:
+        """Disabling tool-call capture ignores call parts."""
+        config = TrajectoryConfig(include_tool_calls=False)
+
+        trajectory = extract_trajectory(
+            [_call_event(("lookup", {"city": "Phoenix"}))], config=config
+        )
+
+        assert len(trajectory.tool_calls) == 0
+
+    def test_sensitive_argument_is_redacted(self) -> None:
+        """A sensitive argument is redacted while others are kept."""
+        config = TrajectoryConfig(redact_sensitive=True, sensitive_keys=("api_key",))
+
+        trajectory = extract_trajectory(
+            [_call_event(("auth", {"api_key": "sk-123", "user": "alice"}))],
+            config=config,
+        )
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].name == "auth"
+        assert trajectory.tool_calls[0].arguments == {
+            "api_key": "[REDACTED]",
+            "user": "alice",
+        }
+
+    def test_mixed_text_and_call_event_yields_one_call(self) -> None:
+        """A text part beside a function-call part yields only the call."""
+        trajectory = extract_trajectory(
+            [_call_event(("lookup", {"city": "Phoenix"}), text="Checking.")]
+        )
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].name == "lookup"
+        assert trajectory.tool_calls[0].arguments == {"city": "Phoenix"}
+
+
 class TestExtractToolCalls:
     """Tests for tool call extraction functionality."""
 
-    def test_extract_tool_calls_with_include_true(self, mocker) -> None:
+    def test_extract_tool_calls_with_include_true(self) -> None:
         """Extract tool calls when include_tool_calls=True (default)."""
         # Create mock event with function call
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "search"
-        mock_fc.args = {"query": "AI"}
-
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
+        event = _call_event(("search", {"query": "AI"}))
 
         config = TrajectoryConfig(include_tool_calls=True)
-        trajectory = extract_trajectory(events=[mock_event], config=config)
+        trajectory = extract_trajectory(events=[event], config=config)
 
         assert len(trajectory.tool_calls) == 1
         assert trajectory.tool_calls[0].name == "search"
@@ -342,77 +463,46 @@ class TestExtractToolCalls:
         assert trajectory.tool_calls[0].result is None
         assert trajectory.tool_calls[0].timestamp == 0.0
 
-    def test_extract_tool_calls_with_include_false(self, mocker) -> None:
+    def test_extract_tool_calls_with_include_false(self) -> None:
         """Skip tool call extraction when include_tool_calls=False."""
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "search"
-        mock_fc.args = {"query": "AI"}
-
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
+        event = _call_event(("search", {"query": "AI"}))
 
         config = TrajectoryConfig(include_tool_calls=False)
-        trajectory = extract_trajectory(events=[mock_event], config=config)
+        trajectory = extract_trajectory(events=[event], config=config)
 
         assert trajectory.tool_calls == ()
 
-    def test_extract_multiple_tool_calls(self, mocker) -> None:
+    def test_extract_multiple_tool_calls(self) -> None:
         """Extract multiple tool calls in chronological order."""
-        mock_fc1 = mocker.MagicMock()
-        mock_fc1.name = "search"
-        mock_fc1.args = {"query": "AI"}
+        event = _call_event(
+            ("search", {"query": "AI"}),
+            ("calculator", {"expression": "2+2"}),
+        )
 
-        mock_fc2 = mocker.MagicMock()
-        mock_fc2.name = "calculator"
-        mock_fc2.args = {"expression": "2+2"}
-
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc1, mock_fc2]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
-
-        trajectory = extract_trajectory(events=[mock_event])
+        trajectory = extract_trajectory(events=[event])
 
         assert len(trajectory.tool_calls) == 2
         assert trajectory.tool_calls[0].name == "search"
         assert trajectory.tool_calls[1].name == "calculator"
 
-    def test_extract_tool_calls_no_args(self, mocker) -> None:
+    def test_extract_tool_calls_no_args(self) -> None:
         """Handle tool calls with missing or non-dict args."""
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "hello"
-        mock_fc.args = None  # Missing args
+        event = _call_event(("hello", None))
 
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
-
-        trajectory = extract_trajectory(events=[mock_event])
+        trajectory = extract_trajectory(events=[event])
 
         assert len(trajectory.tool_calls) == 1
         assert trajectory.tool_calls[0].arguments == {}
 
-    def test_extract_tool_calls_unknown_name(self, mocker) -> None:
-        """Handle tool calls with missing name attribute."""
-        mock_fc = mocker.MagicMock(spec=[])  # No 'name' attribute
-        mock_fc.args = {"key": "value"}
+    def test_extract_tool_calls_unknown_name(self) -> None:
+        """Handle tool calls whose name is missing."""
+        event = _call_event((None, {"key": "value"}))
 
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
-
-        trajectory = extract_trajectory(events=[mock_event])
+        trajectory = extract_trajectory(events=[event])
 
         assert len(trajectory.tool_calls) == 1
         assert trajectory.tool_calls[0].name == "unknown"
+        assert trajectory.tool_calls[0].arguments == {"key": "value"}
 
 
 class TestExtractStateDeltas:
@@ -502,43 +592,27 @@ class TestExtractTokenUsage:
 class TestRedactionIntegration:
     """Tests for redaction applied during trajectory extraction."""
 
-    def test_redact_tool_call_arguments(self, mocker) -> None:
+    def test_redact_tool_call_arguments(self) -> None:
         """Redact sensitive keys in tool call arguments."""
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "auth"
-        mock_fc.args = {"username": "alice", "password": "secret"}
-
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
+        event = _call_event(("auth", {"username": "alice", "password": "secret"}))
 
         config = TrajectoryConfig(redact_sensitive=True)
-        trajectory = extract_trajectory(events=[mock_event], config=config)
+        trajectory = extract_trajectory(events=[event], config=config)
 
         assert trajectory.tool_calls[0].arguments["username"] == "alice"
         assert trajectory.tool_calls[0].arguments["password"] == "[REDACTED]"
 
-    def test_extract_tool_call_without_result(self, mocker) -> None:
+    def test_extract_tool_call_without_result(self) -> None:
         """Extract tool call with no result (result field not yet implemented).
 
         Note: Currently tool call results are not captured from function_response
         events. This test verifies that tool calls can be extracted even when
         the result field is None, which is the current implementation behavior.
         """
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "get_config"
-        mock_fc.args = {}
-
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
+        event = _call_event(("get_config", {}))
 
         config = TrajectoryConfig(redact_sensitive=True)
-        trajectory = extract_trajectory(events=[mock_event], config=config)
+        trajectory = extract_trajectory(events=[event], config=config)
 
         # Verify tool call was extracted
         assert len(trajectory.tool_calls) == 1
@@ -559,54 +633,30 @@ class TestRedactionIntegration:
         assert trajectory.state_deltas[0]["user"] == "alice"
         assert trajectory.state_deltas[0]["api_key"] == "[REDACTED]"
 
-    def test_redaction_disabled(self, mocker) -> None:
+    def test_redaction_disabled(self) -> None:
         """Skip redaction when redact_sensitive=False."""
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "auth"
-        mock_fc.args = {"password": "secret"}
-
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
+        event = _call_event(("auth", {"password": "secret"}))
 
         config = TrajectoryConfig(redact_sensitive=False)
-        trajectory = extract_trajectory(events=[mock_event], config=config)
+        trajectory = extract_trajectory(events=[event], config=config)
 
         assert trajectory.tool_calls[0].arguments["password"] == "secret"
 
-    def test_custom_sensitive_keys(self, mocker) -> None:
+    def test_custom_sensitive_keys(self) -> None:
         """Use custom sensitive keys for redaction."""
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "store"
-        mock_fc.args = {"ssn": "123-45-6789", "name": "Alice"}
-
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
+        event = _call_event(("store", {"ssn": "123-45-6789", "name": "Alice"}))
 
         config = TrajectoryConfig(sensitive_keys=("ssn",))
-        trajectory = extract_trajectory(events=[mock_event], config=config)
+        trajectory = extract_trajectory(events=[event], config=config)
 
         assert trajectory.tool_calls[0].arguments["name"] == "Alice"
         assert trajectory.tool_calls[0].arguments["ssn"] == "[REDACTED]"
 
-    def test_default_config_redacts_new_key(self, mocker) -> None:
+    def test_default_config_redacts_new_key(self) -> None:
         """Default TrajectoryConfig redacts new default keys like 'secret'."""
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "vault"
-        mock_fc.args = {"secret": "mysecret", "name": "test"}
+        event = _call_event(("vault", {"secret": "mysecret", "name": "test"}))
 
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
-
-        trajectory = extract_trajectory(events=[mock_event])
+        trajectory = extract_trajectory(events=[event])
 
         assert trajectory.tool_calls[0].arguments["secret"] == "[REDACTED]"
         assert trajectory.tool_calls[0].arguments["name"] == "test"
@@ -615,20 +665,12 @@ class TestRedactionIntegration:
 class TestTruncationIntegration:
     """Tests for truncation applied during trajectory extraction."""
 
-    def test_truncate_tool_call_arguments(self, mocker) -> None:
+    def test_truncate_tool_call_arguments(self) -> None:
         """Truncate long strings in tool call arguments."""
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "process"
-        mock_fc.args = {"data": "x" * 200}
-
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
+        event = _call_event(("process", {"data": "x" * 200}))
 
         config = TrajectoryConfig(max_string_length=100)
-        trajectory = extract_trajectory(events=[mock_event], config=config)
+        trajectory = extract_trajectory(events=[event], config=config)
 
         result = trajectory.tool_calls[0].arguments["data"]
         assert result == "x" * 100 + "...[truncated 100 chars]"
@@ -647,20 +689,12 @@ class TestTruncationIntegration:
         result = trajectory.state_deltas[0]["content"]
         assert result == "y" * 100 + "...[truncated 200 chars]"
 
-    def test_truncation_disabled(self, mocker) -> None:
+    def test_truncation_disabled(self) -> None:
         """Skip truncation when max_string_length=None."""
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "store"
-        mock_fc.args = {"data": "z" * 1000}
-
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
+        event = _call_event(("store", {"data": "z" * 1000}))
 
         config = TrajectoryConfig(max_string_length=None)
-        trajectory = extract_trajectory(events=[mock_event], config=config)
+        trajectory = extract_trajectory(events=[event], config=config)
 
         assert trajectory.tool_calls[0].arguments["data"] == "z" * 1000
 
@@ -668,23 +702,15 @@ class TestTruncationIntegration:
 class TestRedactionAndTruncationOrder:
     """Tests for correct order of redaction before truncation."""
 
-    def test_redaction_before_truncation(self, mocker) -> None:
+    def test_redaction_before_truncation(self) -> None:
         """Redacted values are not truncated (already short)."""
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "auth"
-        mock_fc.args = {"password": "x" * 200, "data": "y" * 200}
-
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
+        event = _call_event(("auth", {"password": "x" * 200, "data": "y" * 200}))
 
         config = TrajectoryConfig(
             redact_sensitive=True,
             max_string_length=100,
         )
-        trajectory = extract_trajectory(events=[mock_event], config=config)
+        trajectory = extract_trajectory(events=[event], config=config)
 
         # password is redacted (becomes short "[REDACTED]")
         assert trajectory.tool_calls[0].arguments["password"] == "[REDACTED]"
@@ -725,41 +751,30 @@ class TestEdgeCases:
 
         assert trajectory.token_usage is None
 
-    def test_none_response_handling(self, mocker) -> None:
+    def test_none_response_handling(self) -> None:
         """Handle None values in tool call results."""
-        mock_fc = mocker.MagicMock()
-        mock_fc.name = "test"
-        mock_fc.args = None  # None args
+        event = _call_event(("test", None))
 
-        mock_actions = mocker.MagicMock()
-        mock_actions.function_calls = [mock_fc]
-
-        mock_event = mocker.MagicMock()
-        mock_event.actions = mock_actions
-
-        trajectory = extract_trajectory(events=[mock_event])
+        trajectory = extract_trajectory(events=[event])
 
         assert len(trajectory.tool_calls) == 1
         assert trajectory.tool_calls[0].arguments == {}  # Empty dict, not None
 
     def test_graceful_degradation_with_partial_events(self, mocker) -> None:
         """Extract what's available even with incomplete event data."""
-        # Event 1: Has tool call but no state delta
-        mock_fc1 = mocker.MagicMock()
-        mock_fc1.name = "tool1"
-        mock_fc1.args = {}
-
+        # Event 1: Has tool call but no state delta. A real Event would carry
+        # an empty state_delta dict, so a mock with real content parts is used.
         mock_actions1 = mocker.MagicMock()
-        mock_actions1.function_calls = [mock_fc1]
         mock_actions1.state_delta = None
 
         mock_event1 = mocker.MagicMock()
+        mock_event1.partial = False
+        mock_event1.content = _call_event(("tool1", {})).content
         mock_event1.actions = mock_actions1
         mock_event1.usage_metadata = None
 
         # Event 2: Has state delta but no tool call
         mock_actions2 = mocker.MagicMock()
-        mock_actions2.function_calls = None
         mock_actions2.state_delta = {"key": "value"}
 
         mock_event2 = mocker.MagicMock()

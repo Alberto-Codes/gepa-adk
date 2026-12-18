@@ -463,19 +463,23 @@ class TestEvaluateTraceCapture:
         self, adapter: ADKAdapter, mocker: MockerFixture
     ) -> None:
         """Verify trace capture includes tool call records."""
-        from types import SimpleNamespace
+        from google.adk.events import Event
+        from google.genai import types
 
         batch = [{"input": "test"}]
         candidate = {"instruction": "Test"}
 
-        # Create mock events with tool call
-        tool_call = SimpleNamespace(
-            name="search_tool",
-            args={"query": "test query"},
+        # A real ADK event whose content carries one function-call part
+        tool_call = types.FunctionCall(
+            id="t1", name="search_tool", args={"query": "test query"}
         )
-        mock_event = mocker.MagicMock()
-        mock_event.is_final_response = lambda: False
-        mock_event.actions = mocker.MagicMock(function_calls=[tool_call])
+        mock_event = Event(
+            author="agent",
+            invocation_id="inv1",
+            content=types.Content(
+                role="model", parts=[types.Part(function_call=tool_call)]
+            ),
+        )
 
         # Configure executor to return result with captured events
         adapter._executor.execute_agent = mocker.AsyncMock(
@@ -493,8 +497,9 @@ class TestEvaluateTraceCapture:
         # Should capture tool calls
         assert result.trajectories is not None
         trajectory = result.trajectories[0]
-        assert len(trajectory.tool_calls) > 0
+        assert len(trajectory.tool_calls) == 1
         assert trajectory.tool_calls[0].name == "search_tool"
+        assert trajectory.tool_calls[0].arguments == {"query": "test query"}
 
     async def test_evaluate_captures_state_deltas_in_trajectory(
         self, adapter: ADKAdapter, mocker: MockerFixture
