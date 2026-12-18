@@ -542,32 +542,6 @@ class ADKAdapter:
             components=list(originals.keys()),
         )
 
-    def _extract_state_deltas(self, events: list[Any]) -> list[dict[str, Any]]:
-        """Extract state change records from ADK Event stream.
-
-        Args:
-            events (list[Any]): ADK Event objects from the runner.
-
-        Returns:
-            List of dictionaries containing state delta information.
-            Each dict has 'key' and 'value' fields from Event.state_delta;
-            a missing key reads as ``"unknown"`` and a missing value as None.
-
-        Notes:
-            Skips events with None state_delta attributes. State deltas
-            capture changes to session or agent state during execution.
-        """
-        state_deltas: list[dict[str, Any]] = [
-            {
-                "key": getattr(event.state_delta, "key", "unknown"),
-                "value": getattr(event.state_delta, "value", None),
-            }
-            for event in events
-            if hasattr(event, "state_delta") and event.state_delta is not None
-        ]
-
-        return state_deltas
-
     def _extract_token_usage(self, events: list[Any]) -> TokenUsage | None:
         """Extract token usage metadata from ADK Event stream.
 

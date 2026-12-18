@@ -285,7 +285,7 @@ def _extract_state_deltas(events: list[Any]) -> tuple[dict[str, Any], ...]:
     Returns:
         Tuple of dictionaries containing state delta information. Each dict
         represents a state change captured from Event.actions.state_delta;
-        a None or non-dict delta is skipped.
+        a None, empty or non-dict delta is skipped.
 
     Examples:
         State delta extraction:
@@ -297,17 +297,19 @@ def _extract_state_deltas(events: list[Any]) -> tuple[dict[str, Any], ...]:
         ```
 
     Notes:
-        Skips events with None or missing state_delta attributes. State deltas
-        capture changes to session or agent state during execution. The research
-        document notes that ADK provides the delta (new values) not before/after.
+        Skips events with None, empty or missing state_delta attributes. ADK's
+        EventActions.state_delta defaults to an empty dict, so an empty delta
+        means the event changed no state. State deltas capture changes to
+        session or agent state during execution; ADK provides the delta (new
+        values), not before/after.
     """
     state_deltas: list[dict[str, Any]] = []
 
     for event in events:
         if hasattr(event, "actions") and hasattr(event.actions, "state_delta"):
             state_delta = event.actions.state_delta
-            # ADK provides state delta as a dict of changed values
-            if state_delta is not None and isinstance(state_delta, dict):
+            # Every ADK event carries {} when nothing changed; record only changes.
+            if isinstance(state_delta, dict) and state_delta:
                 state_deltas.append(state_delta)
 
     return tuple(state_deltas)
