@@ -1,4 +1,4 @@
-src/gepa_adk/adapters/evolution/adk_adapter.py	439
+src/gepa_adk/adapters/evolution/adk_adapter.py	429
 src/gepa_adk/adapters/evolution/adk_adapter.py:ADKAdapter.evaluate	80
 src/gepa_adk/adapters/evolution/multi_agent.py	783
 src/gepa_adk/adapters/evolution/multi_agent.py:MultiAgentAdapter.__init__	53

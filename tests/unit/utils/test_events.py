@@ -9,7 +9,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from google.adk.events import Event
+from google.adk.events import Event, EventActions
 from google.genai import types
 from packaging.requirements import Requirement
 from packaging.version import Version
@@ -505,8 +505,97 @@ class TestExtractToolCalls:
         assert trajectory.tool_calls[0].arguments == {"key": "value"}
 
 
+def _delta_event(state_delta: dict | None = None, text: str = "hi") -> Event:
+    """Build a real ADK Event with a text part and an optional state delta.
+
+    Args:
+        state_delta: Value for ``EventActions.state_delta``; None keeps
+            ADK's default empty dict, which means no state change.
+        text: Text of the single model-role content part.
+
+    Returns:
+        A ``google.adk.events.Event`` with model-role content.
+    """
+    actions = (
+        EventActions() if state_delta is None else EventActions(state_delta=state_delta)
+    )
+    return Event(
+        author="agent",
+        invocation_id="inv1",
+        content=types.Content(role="model", parts=[types.Part(text=text)]),
+        actions=actions,
+    )
+
+
 class TestExtractStateDeltas:
     """Tests for state delta extraction functionality."""
+
+    def test_text_only_events_record_no_state_deltas(self) -> None:
+        """Real events without a state change yield no deltas."""
+        trajectory = extract_trajectory(events=[_delta_event(), _delta_event()])
+
+        assert len(trajectory.state_deltas) == 0
+        assert trajectory.state_deltas == ()
+
+    def test_mixed_stream_records_only_changed_deltas_in_order(self) -> None:
+        """Only events whose delta is non-empty are recorded, in order."""
+        events = [
+            _delta_event(),
+            _delta_event({"count": 1}),
+            _delta_event(),
+            _delta_event({"stage": "done"}),
+        ]
+
+        trajectory = extract_trajectory(events=events)
+
+        assert len(trajectory.state_deltas) == 2
+        assert trajectory.state_deltas == ({"count": 1}, {"stage": "done"})
+
+    def test_real_event_delta_skipped_when_include_false(self) -> None:
+        """include_state_deltas=False drops even a real state change."""
+        config = TrajectoryConfig(include_state_deltas=False)
+
+        trajectory = extract_trajectory(
+            events=[_delta_event({"count": 1})], config=config
+        )
+
+        assert len(trajectory.state_deltas) == 0
+        assert trajectory.state_deltas == ()
+
+    def test_real_event_delta_sensitive_key_redacted(self) -> None:
+        """A sensitive key in a recorded delta is redacted, others kept."""
+        event = _delta_event({"api_key": "sk-123", "count": 1})
+
+        trajectory = extract_trajectory(events=[event])
+
+        assert len(trajectory.state_deltas) == 1
+        assert trajectory.state_deltas[0] == {"api_key": "[REDACTED]", "count": 1}
+
+    def test_event_with_tool_call_and_delta_yields_one_of_each(self) -> None:
+        """An event carrying a function call and a state change yields both."""
+        event = Event(
+            author="agent",
+            invocation_id="inv1",
+            content=types.Content(
+                role="model",
+                parts=[
+                    types.Part(
+                        function_call=types.FunctionCall(
+                            id="t0", name="search", args={"q": "x"}
+                        )
+                    )
+                ],
+            ),
+            actions=EventActions(state_delta={"search_count": 1}),
+        )
+
+        trajectory = extract_trajectory(events=[event])
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].name == "search"
+        assert trajectory.tool_calls[0].arguments == {"q": "x"}
+        assert len(trajectory.state_deltas) == 1
+        assert trajectory.state_deltas == ({"search_count": 1},)
 
     def test_extract_state_deltas_with_include_true(self, mocker) -> None:
         """Extract state deltas when include_state_deltas=True (default)."""
