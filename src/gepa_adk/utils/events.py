@@ -6,7 +6,9 @@ trajectory data from ADK agent execution events.
 The main entry point is [`extract_trajectory`][gepa_adk.utils.events.extract_trajectory],
 which orchestrates a three-stage pipeline:
 
-1. Extract raw data (tool calls, state deltas, token usage)
+1. Extract raw data (tool calls, state deltas, token usage); each tool call
+   carries the response dict matched to it by call ID, and its time in
+   seconds from the first event
 2. Apply redaction to sensitive fields
 3. Apply truncation to oversized strings
 
@@ -216,20 +218,91 @@ def _truncate_strings(
         return data
 
 
+def _event_parts(event: Any) -> Any:
+    """Return the content parts of a non-partial event.
+
+    Args:
+        event (Any): ADK Event object or test mock.
+
+    Returns:
+        The event's ``content.parts``, or an empty tuple when the event is
+        partial or has no content or parts.
+
+    Notes:
+        Partial events are skipped because ADK's streaming aggregator repeats
+        their calls and responses in the final non-partial event.
+    """
+    if getattr(event, "partial", None) is True:
+        return ()
+    return getattr(getattr(event, "content", None), "parts", None) or ()
+
+
+def _seconds(value: Any) -> float | None:
+    """Return a timestamp as a float when it is a real number.
+
+    Args:
+        value (Any): Candidate timestamp, such as ``Event.timestamp``.
+
+    Returns:
+        The value as a float for an ``int`` or ``float`` that is not a
+        ``bool``; otherwise None (for example a test mock attribute).
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def _call_id(item: Any) -> str | None:
+    """Return the ID of a function call or response when it is usable.
+
+    Args:
+        item (Any): A ``FunctionCall`` or ``FunctionResponse``, or a mock.
+
+    Returns:
+        The ID when it is a non-empty string, otherwise None, so a missing
+        ID never matches another missing ID and a mock never matches at all.
+    """
+    item_id = getattr(item, "id", None)
+    return item_id if isinstance(item_id, str) and item_id else None
+
+
+def _collect_responses(events: list[Any]) -> dict[str, Any]:
+    """Map each function-call ID to its last non-partial response.
+
+    Args:
+        events (list[Any]): ADK Event objects from agent execution.
+
+    Returns:
+        Dict from call ID to the ``FunctionResponse.response`` value. When
+        several responses share an ID, the last one in the stream wins, as a
+        confirmation-gated call first receives an error response.
+    """
+    responses: dict[str, Any] = {}
+    for event in events:
+        for part in _event_parts(event):
+            response = getattr(part, "function_response", None)
+            response_id = _call_id(response)
+            if response_id is not None:
+                responses[response_id] = getattr(response, "response", None)
+    return responses
+
+
 def _extract_tool_calls(events: list[Any]) -> tuple[ToolCallRecord, ...]:
     """Extract tool call records from ADK Event stream.
 
     Reads the ``function_call`` of each part in ``Event.content.parts``, in
     event and part order, as ADK's own ``Event.get_function_calls`` does.
-    Function responses are not matched to calls.
+    Each call's result is the ``response`` of the ``FunctionResponse`` whose
+    ``id`` equals the call's ID, wherever it sits in the stream.
 
     Args:
         events (list[Any]): ADK Event objects from agent execution.
 
     Returns:
         Tuple of ToolCallRecord instances in chronological order (by appearance
-        in event stream). Each record carries the tool name and arguments;
-        ``result`` is None and ``timestamp`` is 0.0.
+        in event stream). Each record carries the tool name, arguments, the
+        matched response dict as ``result`` (None when no response matched)
+        and ``timestamp``: seconds from the first event to the call's event.
 
     Examples:
         Basic tool call extraction:
@@ -239,34 +312,44 @@ def _extract_tool_calls(events: list[Any]) -> tuple[ToolCallRecord, ...]:
         tool_calls = _extract_tool_calls(events)
         # tool_calls[0].name == "search"
         # tool_calls[0].arguments == {"query": "AI"}
+        # tool_calls[0].result == {"hits": 3}
         ```
 
     Notes:
-        Events with ``partial`` set to True are skipped: ADK's streaming
-        aggregator repeats their calls in the final non-partial event.
-        Events without content or parts, and parts without a function call,
-        contribute nothing. A name that is not a non-empty string falls back
-        to ``"unknown"``, and non-dict arguments become ``{}``.
+        Events with ``partial`` set to True are skipped for calls and
+        responses alike. Responses match by ID only, never by name or order;
+        a call without an ID keeps result None, the last response for an ID
+        wins, and a response matching no call adds no record. ``events[0]``
+        is the time reference even when it carries no call; when either
+        timestamp is not a number, ``timestamp`` is 0.0. Events without
+        content or parts, and parts without a function call, contribute
+        nothing. A name that is not a non-empty string falls back to
+        ``"unknown"``, and non-dict arguments become ``{}``.
     """
+    responses = _collect_responses(events)
+    origin = _seconds(getattr(events[0], "timestamp", None)) if events else None
     tool_calls: list[ToolCallRecord] = []
 
     for event in events:
-        if getattr(event, "partial", None) is True:
-            continue
-        content = getattr(event, "content", None)
-        parts = getattr(content, "parts", None) or ()
-        for part in parts:
+        event_time = _seconds(getattr(event, "timestamp", None))
+        timestamp = (
+            event_time - origin
+            if event_time is not None and origin is not None
+            else 0.0
+        )
+        for part in _event_parts(event):
             call = getattr(part, "function_call", None)
             if call is None:
                 continue
             name = getattr(call, "name", None)
             args = getattr(call, "args", None)
+            call_id = _call_id(call)
             tool_calls.append(
                 ToolCallRecord(
                     name=name if isinstance(name, str) and name else "unknown",
                     arguments=args if isinstance(args, dict) else {},
-                    result=None,
-                    timestamp=0.0,
+                    result=responses.get(call_id) if call_id is not None else None,
+                    timestamp=timestamp,
                 )
             )
 

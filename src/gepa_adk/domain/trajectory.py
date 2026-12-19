@@ -78,8 +78,10 @@ class ToolCallRecord:
     Attributes:
         name (str): Tool or function name that was called.
         arguments (dict[str, Any]): Dictionary of arguments passed to the tool.
-        result (Any): Return value from the tool execution.
-        timestamp (float): Relative time in seconds from evaluation start.
+        result (Any): The tool's response dict, as ADK holds it, or None
+            when no response was captured for the call.
+        timestamp (float): Seconds from the first captured event to the
+            event that carries the call.
 
     Examples:
         ```python
