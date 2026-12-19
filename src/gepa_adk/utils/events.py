@@ -717,6 +717,19 @@ def extract_trajectory(
         4. Build immutable ADKTrajectory
 
         Empty events list is valid and returns empty trajectory.
+
+        Known limits:
+
+        - Tool-call timestamps count from the first event in ``events``. A
+          call carried by that first event reads 0.0, events passed out of
+          time order give negative values, and a caller that passes one
+          agent's events gets times from that agent's first event.
+        - A result is matched to its call by ADK's call ID. When two calls
+          share an ID, both carry the last response with that ID.
+        - ADK removes ``temp:`` keys from a state delta before it yields the
+          event, so they never appear in ``state_deltas``.
+        - Tool calls made inside an ``AgentTool`` and code-execution parts
+          are not recorded.
     """
     if config is None:
         config = TrajectoryConfig()
