@@ -446,6 +446,253 @@ class TestExtractToolCallsFromContentParts:
         assert trajectory.tool_calls[0].arguments == {"city": "Phoenix"}
 
 
+def _id_call_event(
+    *calls: tuple[str | None, str, dict],
+    timestamp: float = 1000.0,
+) -> Event:
+    """Build a real ADK Event carrying function calls with explicit IDs.
+
+    Args:
+        *calls: ``(id, name, args)`` triples, one function-call part each.
+        timestamp: Absolute ``Event.timestamp`` in epoch seconds.
+
+    Returns:
+        A ``google.adk.events.Event`` with model-role content.
+    """
+    return Event(
+        author="agent",
+        invocation_id="inv1",
+        timestamp=timestamp,
+        content=types.Content(
+            role="model",
+            parts=[
+                types.Part(
+                    function_call=types.FunctionCall(id=call_id, name=name, args=args)
+                )
+                for call_id, name, args in calls
+            ],
+        ),
+    )
+
+
+def _response_event(
+    *responses: tuple[str | None, str, dict],
+    partial: bool | None = None,
+    timestamp: float = 1001.0,
+) -> Event:
+    """Build a real ADK Event carrying function responses.
+
+    Args:
+        *responses: ``(id, name, response)`` triples, one part each, in order.
+        partial: Value for ``Event.partial``.
+        timestamp: Absolute ``Event.timestamp`` in epoch seconds.
+
+    Returns:
+        A ``google.adk.events.Event`` with user-role content, as ADK emits.
+    """
+    return Event(
+        author="agent",
+        invocation_id="inv1",
+        partial=partial,
+        timestamp=timestamp,
+        content=types.Content(
+            role="user",
+            parts=[
+                types.Part(
+                    function_response=types.FunctionResponse(
+                        id=call_id, name=name, response=response
+                    )
+                )
+                for call_id, name, response in responses
+            ],
+        ),
+    )
+
+
+class TestExtractToolCallResultsAndTimestamps:
+    """Results come from ID-matched responses; timestamps from event times."""
+
+    def test_call_with_later_response_gets_its_result(self) -> None:
+        """A response with the call's ID fills that call's result."""
+        events = [
+            _id_call_event(("c1", "weather", {"city": "Paris"})),
+            _response_event(("c1", "weather", {"temp": 22})),
+        ]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 1
+        record = trajectory.tool_calls[0]
+        assert record.name == "weather"
+        assert record.arguments == {"city": "Paris"}
+        assert record.result == {"temp": 22}
+        assert record.timestamp == 0.0
+
+    def test_same_tool_calls_keep_own_results_when_responses_reversed(self) -> None:
+        """Two same-tool calls match by ID, not by name or order."""
+        events = [
+            _id_call_event(
+                ("c1", "weather", {"city": "Paris"}),
+                ("c2", "weather", {"city": "Rome"}),
+            ),
+            _response_event(
+                ("c2", "weather", {"temp": 30}),
+                ("c1", "weather", {"temp": 22}),
+            ),
+        ]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 2
+        assert [c.arguments for c in trajectory.tool_calls] == [
+            {"city": "Paris"},
+            {"city": "Rome"},
+        ]
+        assert [c.result for c in trajectory.tool_calls] == [
+            {"temp": 22},
+            {"temp": 30},
+        ]
+
+    def test_call_without_response_keeps_none_result(self) -> None:
+        """A call that never gets a response keeps result None."""
+        events = [
+            _id_call_event(("c1", "weather", {"city": "Paris"})),
+            _response_event(("c9", "other", {"ok": True})),
+        ]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].name == "weather"
+        assert trajectory.tool_calls[0].result is None
+
+    def test_none_returning_tool_result_dict_is_kept(self) -> None:
+        """ADK's ``{"result": None}`` for a None return stays a dict."""
+        events = [
+            _id_call_event(("c1", "noop", {})),
+            _response_event(("c1", "noop", {"result": None})),
+        ]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].result == {"result": None}
+
+    def test_later_response_for_same_id_wins(self) -> None:
+        """A confirmation error then a real response keeps the later one."""
+        events = [
+            _id_call_event(("c1", "transfer", {"amount": 5})),
+            _response_event(("c1", "transfer", {"error": "needs confirmation"})),
+            _response_event(("c1", "transfer", {"status": "done"}), timestamp=1003.0),
+        ]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].result == {"status": "done"}
+
+    def test_sensitive_result_key_is_redacted(self) -> None:
+        """Redaction reaches a captured result, keeping other keys."""
+        events = [
+            _id_call_event(("c1", "creds", {})),
+            _response_event(("c1", "creds", {"api_key": "s3cret", "city": "Paris"})),
+        ]
+        config = TrajectoryConfig(redact_sensitive=True, sensitive_keys=("api_key",))
+
+        trajectory = extract_trajectory(events, config=config)
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].result == {
+            "api_key": "[REDACTED]",
+            "city": "Paris",
+        }
+
+    def test_long_result_string_is_truncated(self) -> None:
+        """Truncation reaches a captured result."""
+        events = [
+            _id_call_event(("c1", "page", {})),
+            _response_event(("c1", "page", {"body": "x" * 15, "n": 1})),
+        ]
+        config = TrajectoryConfig(max_string_length=10)
+
+        trajectory = extract_trajectory(events, config=config)
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].result == {
+            "body": "x" * 10 + "...[truncated 5 chars]",
+            "n": 1,
+        }
+
+    def test_timestamps_are_seconds_from_first_event(self) -> None:
+        """Calls 2.5 seconds apart get timestamps 0.0 and 2.5."""
+        events = [
+            _id_call_event(("c1", "a", {}), timestamp=1000.0),
+            _id_call_event(("c2", "b", {}), timestamp=1002.5),
+        ]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 2
+        assert [c.timestamp for c in trajectory.tool_calls] == [
+            pytest.approx(0.0),
+            pytest.approx(2.5),
+        ]
+
+    def test_timestamp_reference_is_first_event_without_call(self) -> None:
+        """The first event is the reference even when it has no call."""
+        first = Event(
+            author="user",
+            invocation_id="inv1",
+            timestamp=1000.0,
+            content=types.Content(role="user", parts=[types.Part(text="hi")]),
+        )
+        events = [first, _id_call_event(("c1", "a", {}), timestamp=1001.0)]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].timestamp == pytest.approx(1.0)
+
+    def test_none_id_call_never_matches_none_id_response(self) -> None:
+        """A call without an ID keeps result None even beside a None-ID response."""
+        events = [
+            _id_call_event((None, "weather", {"city": "Paris"})),
+            _response_event((None, "weather", {"temp": 22})),
+        ]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].result is None
+
+    def test_partial_response_is_ignored(self) -> None:
+        """A response on a partial event does not fill the result."""
+        events = [
+            _id_call_event(("c1", "weather", {"city": "Paris"})),
+            _response_event(("c1", "weather", {"temp": 22}), partial=True),
+        ]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].result is None
+
+    def test_unmatched_response_adds_no_record(self) -> None:
+        """A response whose ID matches no call adds no record."""
+        events = [
+            _id_call_event(("c1", "weather", {"city": "Paris"})),
+            _response_event(
+                ("zz", "ghost", {"boo": 1}), ("c1", "weather", {"temp": 22})
+            ),
+        ]
+
+        trajectory = extract_trajectory(events)
+
+        assert len(trajectory.tool_calls) == 1
+        assert trajectory.tool_calls[0].name == "weather"
+        assert trajectory.tool_calls[0].result == {"temp": 22}
+
+
 class TestExtractToolCalls:
     """Tests for tool call extraction functionality."""
 
@@ -692,12 +939,7 @@ class TestRedactionIntegration:
         assert trajectory.tool_calls[0].arguments["password"] == "[REDACTED]"
 
     def test_extract_tool_call_without_result(self) -> None:
-        """Extract tool call with no result (result field not yet implemented).
-
-        Note: Currently tool call results are not captured from function_response
-        events. This test verifies that tool calls can be extracted even when
-        the result field is None, which is the current implementation behavior.
-        """
+        """A call with no function response keeps a None result under redaction."""
         event = _call_event(("get_config", {}))
 
         config = TrajectoryConfig(redact_sensitive=True)
