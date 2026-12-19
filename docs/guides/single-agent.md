@@ -634,6 +634,42 @@ keyword arguments besides the ones explained elsewhere on this page (`valset`,
 | `app=` | An ADK `App` whose `name` becomes the session app name; nothing else on the `App` (plugins, execution settings) reaches the runs, and an `App` holds no services, so pass a `Runner` to reuse a session service. See [`evolve()`](../reference/gepa_adk/api.md#gepa_adk.api.evolve). |
 | `runner=` | An ADK `Runner` whose `session_service` is used for every agent run (evolved agent, critic, reflection agent); it takes precedence over `app=` and `executor=`. See [`evolve()`](../reference/gepa_adk/api.md#gepa_adk.api.evolve). |
 
+### Tool Calls in Reflection
+
+By default the reflection model sees only how many tools each trial called.
+Set `reflection_trace="calls"` on the
+[`TrajectoryConfig`](../reference/gepa_adk/domain/types.md#gepa_adk.domain.types.TrajectoryConfig)
+to send what each call asked for and got back:
+
+```python
+from gepa_adk import evolve
+from gepa_adk.domain.types import TrajectoryConfig
+
+result = await evolve(
+    agent,
+    trainset,
+    critic=critic,
+    trajectory_config=TrajectoryConfig(reflection_trace="calls"),
+)
+```
+
+Each trial's trace then holds `tool_calls` as a list of
+`{"name", "arguments", "result"}` entries in call order. `arguments` and
+`result` are JSON text with sorted keys; `result` is `null` when no response
+was captured. A trial with no tool calls has no `tool_calls` key.
+
+- **Length cap.** An `arguments` or `result` string longer than 2000
+  characters is cut and ends with `…[truncated, N chars omitted]`.
+  `reflection_max_trial_chars` may cut the trial further.
+- **Repeated growing calls.** When consecutive calls to the same tool each
+  extend the previous call's arguments (a list or string that grows), only
+  the last call is kept. Identical repeats, the same tool called on different
+  items, and calls separated by another call all stay.
+- **Redaction.** This mode sends tool arguments and results to the reflection
+  model, so it always replaces values under `sensitive_keys` with
+  `[REDACTED]`, even with `redact_sensitive=False`. Pass `sensitive_keys=()`
+  to send them unredacted.
+
 ## Merge and Pareto Selection
 
 By default every mutation starts from the current best candidate and the engine

@@ -61,7 +61,8 @@ Notes:
     Use `create_adk_reflection_fn()` from `gepa_adk.engine.adk_reflection` to
     create a reflection function from an ADK LlmAgent. The optional
     ``max_trials`` and ``max_trial_chars`` caps bound the trials handed to
-    the reflection function; module-level helpers select and truncate them.
+    the reflection function; module-level helpers select and truncate them,
+    with the same truncation marker as the reflection tool call entries.
     An empty reflection response is retried once; a second empty response
     raises `EmptyProposalError`. An exception from the reflection function
     is wrapped in `ReflectionError`; a retryable one (quota, availability or
@@ -98,6 +99,7 @@ from gepa_adk.domain.exceptions import (
 )
 from gepa_adk.domain.models import TokenRollup
 from gepa_adk.domain.trajectory import TokenUsage
+from gepa_adk.utils.tool_call_trace import truncate_with_marker
 
 logger = structlog.get_logger(__name__)
 
@@ -253,8 +255,10 @@ def _truncate_value(value: Any, max_chars: int, stats: list[int]) -> Any:
 
     Returns:
         The value with long strings replaced by a prefix plus a
-        ``…[truncated, N chars omitted]`` marker. Dicts and lists are
-        rebuilt; other values are returned as is.
+        ``…[truncated, N chars omitted]`` marker from
+        ``truncate_with_marker``, shared with the reflection tool call
+        entries. Dicts and lists are rebuilt; other values are returned
+        as is.
     """
     if isinstance(value, str):
         if len(value) <= max_chars:
@@ -262,7 +266,7 @@ def _truncate_value(value: Any, max_chars: int, stats: list[int]) -> Any:
         omitted = len(value) - max_chars
         stats[0] += 1
         stats[1] += omitted
-        return value[:max_chars] + f"…[truncated, {omitted} chars omitted]"
+        return truncate_with_marker(value, max_chars)
     if isinstance(value, dict):
         return {k: _truncate_value(v, max_chars, stats) for k, v in value.items()}
     if isinstance(value, list):
