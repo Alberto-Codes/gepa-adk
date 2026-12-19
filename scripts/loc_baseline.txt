@@ -22,7 +22,7 @@ src/gepa_adk/domain/models.py:EvolutionResult._repr_html_	58
 src/gepa_adk/domain/models.py:MultiAgentEvolutionResult._repr_html_	60
 src/gepa_adk/domain/state.py	311
 src/gepa_adk/domain/state.py:ParetoState.add_candidate	69
-src/gepa_adk/domain/types.py	409
+src/gepa_adk/domain/types.py	407
 src/gepa_adk/engine/adk_reflection.py:create_adk_reflection_fn	109
 src/gepa_adk/engine/adk_reflection.py:create_adk_reflection_fn.reflect	90
 src/gepa_adk/engine/async_engine.py	1421

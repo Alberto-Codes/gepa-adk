@@ -11,7 +11,8 @@ Attributes:
     ComponentsMapping (type): Mapping of agent names to component name lists.
     ModelName (type): Type alias for model identifiers.
     ComponentSpec (class): Structured agent.component pair for multi-agent addressing.
-    TrajectoryConfig (class): Configuration for trajectory extraction behavior.
+    TrajectoryConfig (class): Configuration for trajectory extraction and for
+        what the reflection model sees of tool calls.
     SchemaConstraints (class): Constraints for output schema evolution.
     ProposalResult (class): Result of a successful proposal operation.
     FrontierType (Enum): Supported frontier tracking strategies.
@@ -69,7 +70,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, NewType, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, NewType, TypeAlias
 
 if TYPE_CHECKING:
     from gepa_adk.domain.models import Candidate, IterationRecord
@@ -200,14 +201,23 @@ class TrajectoryConfig:
             Defaults to True.
         include_token_usage (bool): Extract LLM token consumption metrics.
             Defaults to True.
-        redact_sensitive (bool): Apply sensitive data redaction. When True,
-            fields matching sensitive_keys will be replaced with "[REDACTED]".
-            Defaults to True for secure-by-default behavior.
+        redact_sensitive (bool): Apply sensitive data redaction during
+            extraction. When True, fields matching sensitive_keys are
+            replaced with "[REDACTED]" in the extracted trajectory. Defaults
+            to True for secure-by-default behavior. When False, raw values
+            stay in the trajectory, and ``reflection_trace="calls"`` still
+            redacts them before they reach the reflection model.
         sensitive_keys (tuple[str, ...]): Field names to redact via exact
             match. Case-sensitive. Defaults to ``DEFAULT_SENSITIVE_KEYS``.
         max_string_length (int | None): Truncate strings longer than this
             with a marker indicating truncation. None disables truncation.
             Defaults to 10000 characters.
+        reflection_trace (Literal["summary", "calls"]): What the reflection
+            model sees of each trial's tool calls. ``"summary"`` sends the
+            number of calls. ``"calls"`` sends tool arguments and results to
+            the reflection model, as a list of ``{name, arguments, result}``
+            entries in call order, and always redacts ``sensitive_keys``
+            whatever ``redact_sensitive`` says. Defaults to ``"summary"``.
 
     Examples:
         Default configuration (secure, with truncation):
@@ -254,6 +264,7 @@ class TrajectoryConfig:
     redact_sensitive: bool = True
     sensitive_keys: tuple[str, ...] = DEFAULT_SENSITIVE_KEYS
     max_string_length: int | None = 10000
+    reflection_trace: Literal["summary", "calls"] = "summary"
 
 
 @dataclass(frozen=True, slots=True)
@@ -696,10 +707,7 @@ class ProposalResult:
 
 
 # Session state schema keys for ADK reflection
-SESSION_STATE_KEYS = {
-    "component_text": str,
-    "trials": str,  # JSON-serialized list of trial records
-}
+SESSION_STATE_KEYS = {"component_text": str, "trials": str}
 """Expected keys and types in ADK session state for reflection.
 
 The reflection agent accesses these keys via `{key}` template syntax

@@ -23,7 +23,8 @@ Notes:
     dimensions are forwarded as objective scores for Pareto tracking.
     Tool calls in a trajectory come from
     [`extract_trajectory`][gepa_adk.utils.events.extract_trajectory], which
-    reads function-call parts of each event's content.
+    reads function-call parts of each event's content. How a trial trace
+    shows them follows ``TrajectoryConfig.reflection_trace``.
 
 Examples:
     ```python
@@ -74,6 +75,7 @@ from gepa_adk.ports.agent_executor import AgentExecutorProtocol, ExecutionStatus
 from gepa_adk.ports.scorer import Scorer, scorer_accepts_trajectory
 from gepa_adk.ports.video_blob_service import VideoBlobServiceProtocol
 from gepa_adk.utils.events import extract_trajectory
+from gepa_adk.utils.tool_call_trace import build_tool_call_trace
 
 if TYPE_CHECKING:
     pass
@@ -895,12 +897,13 @@ class ADKAdapter:
         Returns:
             Trace dict with available details, or None if no trace data.
             Can include: tool_calls, tokens, error, and future fields
-            like reasoning, state_deltas, etc.
+            like reasoning, state_deltas, etc. ``tool_calls`` is a count
+            with ``reflection_trace="summary"`` and a list of call entries
+            with ``"calls"``; it is absent when there were no calls.
         """
         trace: dict[str, Any] = {}
 
-        if trajectory.tool_calls:
-            trace["tool_calls"] = len(trajectory.tool_calls)
+        trace |= build_tool_call_trace(trajectory.tool_calls, self.trajectory_config)
         if trajectory.error:
             trace["error"] = trajectory.error
         if trajectory.token_usage:
