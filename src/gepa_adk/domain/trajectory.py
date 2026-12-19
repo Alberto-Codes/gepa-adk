@@ -83,7 +83,8 @@ class ToolCallRecord:
             an ADK call ID both carry the last response with that ID.
         timestamp (float): Seconds from the first captured event to the
             event that carries the call. It is 0.0 for a call in the first
-            event and negative when events arrive out of time order.
+            event and negative for a call on an event timed earlier than
+            the first event.
 
     Examples:
         ```python

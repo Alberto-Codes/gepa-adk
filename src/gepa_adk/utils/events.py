@@ -721,9 +721,10 @@ def extract_trajectory(
         Known limits:
 
         - Tool-call timestamps count from the first event in ``events``. A
-          call carried by that first event reads 0.0, events passed out of
-          time order give negative values, and a caller that passes one
-          agent's events gets times from that agent's first event.
+          call carried by that first event reads 0.0, a call on an event
+          timed earlier than the first event reads negative, and a caller
+          that passes one agent's events gets times from that agent's first
+          event.
         - A result is matched to its call by ADK's call ID. When two calls
           share an ID, both carry the last response with that ID.
         - ADK removes ``temp:`` keys from a state delta before it yields the
