@@ -79,9 +79,12 @@ class ToolCallRecord:
         name (str): Tool or function name that was called.
         arguments (dict[str, Any]): Dictionary of arguments passed to the tool.
         result (Any): The tool's response dict, as ADK holds it, or None
-            when no response was captured for the call.
+            when no response was captured for the call. Two calls that share
+            an ADK call ID both carry the last response with that ID.
         timestamp (float): Seconds from the first captured event to the
-            event that carries the call.
+            event that carries the call. It is 0.0 for a call in the first
+            event and negative for a call on an event timed earlier than
+            the first event.
 
     Examples:
         ```python
